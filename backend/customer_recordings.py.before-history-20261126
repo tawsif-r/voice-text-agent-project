@@ -1,0 +1,177 @@
+import json
+import logging
+import uuid
+
+from datetime import datetime
+from pathlib import Path
+from threading import Lock
+from zoneinfo import ZoneInfo
+
+
+# Customer recording storage
+RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
+RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# Dedicated customer recording log
+RECORD_LOG_FILE = (
+    Path(__file__).resolve().parent
+    / "logs"
+    / "record_log.jsonl"
+)
+
+RECORD_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+
+# Bangladesh timezone
+TIMEZONE = ZoneInfo("Asia/Dhaka")
+
+
+# Prevent simultaneous log writes
+_record_log_lock = Lock()
+
+logger = logging.getLogger(__name__)
+
+
+def write_customer_record_log(**details):
+    """
+    Append customer recording metadata to a dedicated JSONL file.
+    """
+
+    try:
+        log_entry = {
+            "timestamp": datetime.now(TIMEZONE).isoformat(),
+            **details
+        }
+
+        with _record_log_lock:
+            with open(RECORD_LOG_FILE, "a", encoding="utf-8") as file:
+                file.write(
+                    json.dumps(
+                        log_entry,
+                        ensure_ascii=False,
+                        default=str
+                    ) + "\n"
+                )
+
+    except Exception:
+        logger.exception("Failed to write customer recording log.")
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+
+from backend.transcribe import transcribe_audio
+
+
+router = APIRouter()
+
+
+ALLOWED_AUDIO_EXTENSIONS = {
+    ".webm",
+    ".wav",
+    ".mp3",
+    ".mp4",
+    ".m4a",
+    ".ogg",
+    ".flac",
+    ".aac",
+}
+
+
+@router.post("/recordings")
+async def save_customer_recording(
+    file: UploadFile = File(...),
+    language: str = Form(None),
+):
+    recording_id = str(uuid.uuid4())
+
+    original_filename = Path(file.filename or "").name
+    suffix = Path(original_filename).suffix.lower()
+
+    if suffix not in ALLOWED_AUDIO_EXTENSIONS:
+        suffix = ".webm"
+
+    recording_filename = f"customer_recording_{recording_id}{suffix}"
+    recording_path = RECORDINGS_DIR / recording_filename
+
+    file_size = 0
+
+    try:
+        # Save audio permanently in chunks
+        with open(recording_path, "wb") as audio_file:
+            while True:
+                chunk = await file.read(1024 * 1024)
+
+                if not chunk:
+                    break
+
+                audio_file.write(chunk)
+                file_size += len(chunk)
+
+        if file_size == 0:
+            recording_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded recording is empty."
+            )
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        recording_path.unlink(missing_ok=True)
+
+        logger.exception("Customer recording storage failed.")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save the recording."
+        ) from error
+
+    finally:
+        await file.close()
+
+    # Transcribe the permanently stored audio
+    try:
+        result = transcribe_audio(
+            str(recording_path),
+            language,
+            request_id=recording_id,
+        )
+
+        transcription_status = "success"
+        transcript = result.get("transcript", "")
+        detected_language = result.get("language", "unknown")
+        transcription_error = None
+
+    except Exception as error:
+        logger.exception(
+            "Customer recording transcription failed."
+        )
+
+        transcription_status = "failed"
+        transcript = ""
+        detected_language = "unknown"
+        transcription_error = str(error)
+
+    # Save recording metadata and transcription result
+    write_customer_record_log(
+        event="customer_recording_saved",
+        recording_id=recording_id,
+        filename=recording_filename,
+        original_filename=original_filename,
+        content_type=file.content_type,
+        file_size_bytes=file_size,
+        transcription_status=transcription_status,
+        transcript=transcript,
+        language=detected_language,
+        transcription_error=transcription_error,
+    )
+
+    return {
+        "recording_id": recording_id,
+        "filename": recording_filename,
+        "file_size_bytes": file_size,
+        "transcription_status": transcription_status,
+        "transcript": transcript,
+        "language": detected_language,
+    }
