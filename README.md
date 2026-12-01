@@ -1,121 +1,93 @@
-# Speech to Text
+# speech_to_text
 
-Transcribes an audio file locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), running the Whisper `small` model on the CPU, and generates responses with the Google Gemini API.
 
-| Script | What it does |
-|---|---|
-| [transcribe.py](transcribe.py) | Transcribes `audio.wav` to text. |
-| [gemini_llm.py](gemini_llm.py) | Sends a prompt to Gemini and prints the response. |
 
-See [docs/architecture.md](docs/architecture.md) for the system design and [docs/next-step-voice-app.md](docs/next-step-voice-app.md) for the planned live-recording app.
+## Getting started
 
-## Requirements
+To make it easy for you to get started with GitLab, here's a list of recommended next steps.
 
-- Python 3.10 or newer (tested with 3.14)
-- About 500 MB of free disk space for the model, which downloads on the first run
-- An internet connection for that first run, and for every Gemini request
-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
+Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
 
-You don't need to install FFmpeg separately, because the PyAV wheels bundle it.
+## Add your files
 
-## Setup
-
-```bash
-cd speech-to-text
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Create a `.env` file in the project root with your Gemini key:
-
-```bash
-GEMINI_API_KEY=your-key-here
-```
-
-`.env` is in `.gitignore`. Never commit it.
-
-> **Why does `requirements.txt` pin `av<17`?** faster-whisper 1.2.1 passes `metadata_errors` to `av.open()`, and PyAV 17 and later no longer accept it. With a newer PyAV, the script fails with:
-> `TypeError: open() got an unexpected keyword argument 'metadata_errors'`
-
-## Run
-
-### Transcribe
-
-Put the audio file in this directory as `audio.wav`, then run:
-
-```bash
-source .venv/bin/activate
-python transcribe.py
-```
-
-Or skip activating the venv:
-
-```bash
-.venv/bin/python transcribe.py
-```
-
-Example output:
+* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
+* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
 
 ```
-Detected language: en
- The stale smell of old beer lingers.
- It takes heat to bring out the odor.
- ...
+cd existing_repo
+git remote add origin http://119.148.19.197/meghla-zaman/speech_to_text.git
+git branch -M main
+git push -uf origin main
 ```
 
-The first run downloads the model into `~/.cache/huggingface/hub/`. Later runs use the cached copy and work offline.
+## Integrate with your tools
 
-### Ask Gemini
+* [Set up project integrations](http://119.148.19.197/meghla-zaman/speech_to_text/-/settings/integrations)
 
-```bash
-.venv/bin/python gemini_llm.py
-```
+## Collaborate with your team
 
-The script prompts for input and prints the response:
+* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
+* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
+* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
+* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
+* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
 
-```
-Enter your prompt: Summarize: the stale smell of old beer lingers.
+## Test and Deploy
 
-Gemini Response:
-...
-```
+Use the built-in continuous integration in GitLab.
 
-You can also import it from other code:
+* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
+* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
+* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
+* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
+* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
 
-```python
-from gemini_llm import generate_response
+***
 
-print(generate_response("Hello"))
-```
+# Editing this README
 
-Right now the two scripts run separately. To send a transcript to Gemini, copy the text from `transcribe.py` into `gemini_llm.py`.
+When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
 
-## Configuration
+## Suggestions for a good README
 
-Change these settings at the top of [transcribe.py](transcribe.py):
+Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
 
-| Setting | Current value | Notes |
-|---|---|---|
-| Model size | `"small"` | Options are `tiny`, `base`, `small`, `medium`, `large-v3`. Larger models are more accurate but slower. |
-| `device` | `"cpu"` | Use `"cuda"` on an NVIDIA GPU, which needs CUDA and cuDNN. |
-| `compute_type` | `"int8"` | Good for CPU. On a GPU, use `"float16"`. |
-| `cpu_threads` | `4` | Set this to the number of CPU cores you want to use. |
-| Input file | `"audio.wav"` | Any format FFmpeg can read works, such as mp3, m4a or flac. |
-| `beam_size` | `3` | Higher values can be slightly more accurate but are slower. |
-| `vad_filter` | `True` | Skips silent parts before transcribing. |
+## Name
+Choose a self-explaining name for your project.
 
-Gemini settings live in [gemini_llm.py](gemini_llm.py):
+## Description
+Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
 
-| Setting | Current value | Notes |
-|---|---|---|
-| `MODEL` | `"gemini-3.8-flash"` | Any Gemini model your key can access. |
-| `GEMINI_API_KEY` | from `.env` | Loaded with `python-dotenv`. |
+## Badges
+On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
 
-## Troubleshooting
+## Visuals
+Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
 
-- **`metadata_errors` TypeError:** run `pip install "av<17"` (see Setup).
-- **Slow transcription:** use a smaller model, such as `base`, or raise `cpu_threads`.
-- **Wrong language detected:** pass a language explicitly, for example `model.transcribe("audio.wav", language="en", ...)`.
-- **`GEMINI_API_KEY is missing`:** create `.env` in the project root (see Setup).
-- **`ModuleNotFoundError: No module named 'google'`:** run `pip install -r requirements.txt` inside the venv.
+## Installation
+Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+
+## Usage
+Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+
+## Support
+Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+
+## Roadmap
+If you have ideas for releases in the future, it is a good idea to list them in the README.
+
+## Contributing
+State if you are open to contributions and what your requirements are for accepting them.
+
+For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+
+You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+
+## Authors and acknowledgment
+Show your appreciation to those who have contributed to the project.
+
+## License
+For open source projects, say how it is licensed.
+
+## Project status
+If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
