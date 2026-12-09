@@ -1,4 +1,3 @@
-
 import asyncio
 import os
 import time
@@ -16,27 +15,42 @@ from google.genai import types
 from backend.app_logger import write_log, log_exception
 
 
+# ============================================================
+# ENVIRONMENT CONFIGURATION
+# ============================================================
+
+# Load the project's root .env without exposing its contents.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 router = APIRouter()
 
+
+# Gemini Live model
 LIVE_MODEL = os.getenv(
     "GEMINI_LIVE_MODEL",
     "gemini-3.1-flash-live-preview",
 )
 
+
+# Load allowed WebSocket origins from the root .env.
 ALLOWED_ORIGINS = {
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
 }
 
+
+# Maximum accepted audio chunk size.
 MAX_AUDIO_CHUNK_BYTES = 64 * 1024
 
 
-def get_transcription_text(transcription):
+# ============================================================
+# TRANSCRIPTION HELPER
+# ============================================================
+
+def _get_transcription_text(transcription):
+
     if transcription is None:
         return None
 
@@ -48,6 +62,10 @@ def get_transcription_text(transcription):
     return None
 
 
+# ============================================================
+# CUSTOMER LIVE VOICE WEBSOCKET
+# ============================================================
+
 @router.websocket("/customer/live")
 async def customer_live_voice(websocket: WebSocket):
 
@@ -56,12 +74,14 @@ async def customer_live_voice(websocket: WebSocket):
 
     origin = websocket.headers.get("origin")
 
+    # Validate browser origin.
     if origin not in ALLOWED_ORIGINS:
         await websocket.close(code=1008)
         return
 
     await websocket.accept()
 
+    # Load Gemini API key.
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
@@ -69,6 +89,7 @@ async def customer_live_voice(websocket: WebSocket):
             "type": "error",
             "message": "Voice service is not configured.",
         })
+
         await websocket.close(code=1011)
         return
 
@@ -79,9 +100,14 @@ async def customer_live_voice(websocket: WebSocket):
     audio_packet_count = 0
     response_event_count = 0
     response_audio_chunks = 0
+
     first_response_event_logged = False
 
     try:
+
+        # ====================================================
+        # GEMINI CLIENT
+        # ====================================================
 
         client = genai.Client(
             api_key=api_key,
@@ -91,9 +117,16 @@ async def customer_live_voice(websocket: WebSocket):
         )
 
         config = types.LiveConnectConfig(
-            response_modalities=["AUDIO"], # type: ignore
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
+            response_modalities=["AUDIO"],  # type: ignore
+
+            input_audio_transcription=(
+                types.AudioTranscriptionConfig()
+            ),
+
+            output_audio_transcription=(
+                types.AudioTranscriptionConfig()
+            ),
+
             system_instruction=(
                 "You are VoiceNest, a helpful customer service voice assistant. "
                 "Speak naturally, clearly, and concisely. "
@@ -103,6 +136,10 @@ async def customer_live_voice(websocket: WebSocket):
                 "For this initial MVP, communicate in English."
             ),
         )
+
+        # ====================================================
+        # GEMINI LIVE CONNECTION
+        # ====================================================
 
         async with client.aio.live.connect(
             model=LIVE_MODEL,
@@ -120,6 +157,10 @@ async def customer_live_voice(websocket: WebSocket):
                 "request_id": request_id,
             })
 
+            # =================================================
+            # RECEIVE AUDIO FROM CUSTOMER BROWSER
+            # =================================================
+
             async def receive_browser_audio():
 
                 nonlocal audio_packet_count
@@ -136,30 +177,50 @@ async def customer_live_voice(websocket: WebSocket):
                     if not audio_chunk:
                         continue
 
+                    # Validate audio chunk size.
                     if len(audio_chunk) > MAX_AUDIO_CHUNK_BYTES:
-                        raise ValueError("Audio chunk exceeds allowed size.")
+                        raise ValueError(
+                            "Audio chunk exceeds allowed size."
+                        )
 
+                    # PCM16 requires an even number of bytes.
                     if len(audio_chunk) % 2 != 0:
-                        raise ValueError("Invalid PCM16 audio chunk.")
+                        raise ValueError(
+                            "Invalid PCM16 audio chunk."
+                        )
 
                     audio_packet_count += 1
 
+                    # Log first received audio packet.
                     if audio_packet_count == 1:
+
                         write_log(
                             event="customer_live_audio_received",
                             request_id=request_id,
                             packet_bytes=len(audio_chunk),
                         )
 
-                    if audio_packet_count == 1 or audio_packet_count % 50 == 0:
+                    # Log audio levels periodically.
+                    if (
+                        audio_packet_count == 1
+                        or audio_packet_count % 50 == 0
+                    ):
+
                         samples = struct.unpack(
                             f"<{len(audio_chunk) // 2}h",
                             audio_chunk,
                         )
-                        peak = max(abs(sample) for sample in samples)
+
+                        peak = max(
+                            abs(sample)
+                            for sample in samples
+                        )
+
                         rms = math.sqrt(
-                            sum(sample * sample for sample in samples)
-                            / len(samples)
+                            sum(
+                                sample * sample
+                                for sample in samples
+                            ) / len(samples)
                         )
 
                         write_log(
@@ -171,12 +232,17 @@ async def customer_live_voice(websocket: WebSocket):
                             peak=round(peak / 32768, 5),
                         )
 
+                    # Send PCM16 audio to Gemini Live.
                     await session.send_realtime_input(
                         audio=types.Blob(
                             data=audio_chunk,
                             mime_type="audio/pcm;rate=16000",
                         )
                     )
+
+            # =================================================
+            # RECEIVE GEMINI RESPONSE EVENTS
+            # =================================================
 
             async def receive_gemini_events():
 
@@ -194,21 +260,41 @@ async def customer_live_voice(websocket: WebSocket):
 
                         model_turn = (
                             getattr(content, "model_turn", None)
-                            if content is not None else None
+                            if content is not None
+                            else None
                         )
+
                         parts = (
                             getattr(model_turn, "parts", None) or []
                         )
 
+                        # Collect metadata only.
                         part_metadata = []
+
                         for part in parts:
-                            inline_data = getattr(part, "inline_data", None)
+
+                            inline_data = getattr(
+                                part,
+                                "inline_data",
+                                None,
+                            )
+
                             part_metadata.append({
-                                "has_inline_data": inline_data is not None,
-                                "mime_type": (
-                                    getattr(inline_data, "mime_type", None)
-                                    if inline_data is not None else None
+
+                                "has_inline_data": (
+                                    inline_data is not None
                                 ),
+
+                                "mime_type": (
+                                    getattr(
+                                        inline_data,
+                                        "mime_type",
+                                        None,
+                                    )
+                                    if inline_data is not None
+                                    else None
+                                ),
+
                                 "byte_length": (
                                     len(inline_data.data)
                                     if inline_data is not None
@@ -217,34 +303,67 @@ async def customer_live_voice(websocket: WebSocket):
                                 ),
                             })
 
+                        # Log first Gemini response event.
                         if not first_response_event_logged:
+
                             first_response_event_logged = True
+
                             write_log(
                                 event="customer_live_first_response_event",
                                 request_id=request_id,
                                 duration_ms=round(
-                                    (time.perf_counter() - started_at) * 1000
+                                    (
+                                        time.perf_counter()
+                                        - started_at
+                                    ) * 1000
                                 ),
                             )
 
+                        # Log initial event metadata.
                         if response_event_count <= 20:
+
                             write_log(
                                 event="customer_live_event_metadata",
                                 request_id=request_id,
+
                                 event_number=response_event_count,
+
                                 setup_complete=(
-                                    getattr(message, "setup_complete", None)
-                                    is not None
+                                    getattr(
+                                        message,
+                                        "setup_complete",
+                                        None,
+                                    ) is not None
                                 ),
-                                has_server_content=content is not None,
-                                has_tool_call=getattr(message, "tool_call", None)
-                                is not None,
+
+                                has_server_content=(
+                                    content is not None
+                                ),
+
+                                has_tool_call=(
+                                    getattr(
+                                        message,
+                                        "tool_call",
+                                        None,
+                                    ) is not None
+                                ),
+
                                 has_tool_call_cancellation=(
-                                    getattr(message, "tool_call_cancellation", None)
-                                    is not None
+                                    getattr(
+                                        message,
+                                        "tool_call_cancellation",
+                                        None,
+                                    ) is not None
                                 ),
-                                has_go_away=getattr(message, "go_away", None)
-                                is not None,
+
+                                has_go_away=(
+                                    getattr(
+                                        message,
+                                        "go_away",
+                                        None,
+                                    ) is not None
+                                ),
+
                                 has_vad_signal=(
                                     getattr(
                                         message,
@@ -252,34 +371,75 @@ async def customer_live_voice(websocket: WebSocket):
                                         None,
                                     ) is not None
                                 ),
+
                                 has_voice_activity=(
-                                    getattr(message, "voice_activity", None)
-                                    is not None
+                                    getattr(
+                                        message,
+                                        "voice_activity",
+                                        None,
+                                    ) is not None
                                 ),
+
                                 has_usage_metadata=(
-                                    getattr(message, "usage_metadata", None)
-                                    is not None
+                                    getattr(
+                                        message,
+                                        "usage_metadata",
+                                        None,
+                                    ) is not None
                                 ),
+
                                 turn_complete=(
-                                    getattr(content, "turn_complete", None)
-                                    if content is not None else None
+                                    getattr(
+                                        content,
+                                        "turn_complete",
+                                        None,
+                                    )
+                                    if content is not None
+                                    else None
                                 ),
+
                                 generation_complete=(
-                                    getattr(content, "generation_complete", None)
-                                    if content is not None else None
+                                    getattr(
+                                        content,
+                                        "generation_complete",
+                                        None,
+                                    )
+                                    if content is not None
+                                    else None
                                 ),
+
                                 interrupted=(
-                                    getattr(content, "interrupted", None)
-                                    if content is not None else None
+                                    getattr(
+                                        content,
+                                        "interrupted",
+                                        None,
+                                    )
+                                    if content is not None
+                                    else None
                                 ),
+
                                 waiting_for_input=(
-                                    getattr(content, "waiting_for_input", None)
-                                    if content is not None else None
+                                    getattr(
+                                        content,
+                                        "waiting_for_input",
+                                        None,
+                                    )
+                                    if content is not None
+                                    else None
                                 ),
+
                                 turn_complete_reason=(
-                                    str(getattr(content, "turn_complete_reason", None))
-                                    if content is not None else None
+                                    str(
+                                        getattr(
+                                            content,
+                                            "turn_complete_reason",
+                                            None,
+                                        )
+                                    )
+                                    if content is not None
+                                    else None
                                 ),
+
                                 model_part_count=len(parts),
                                 parts=part_metadata,
                             )
@@ -287,26 +447,40 @@ async def customer_live_voice(websocket: WebSocket):
                         if content is None:
                             continue
 
-                        if content.interrupted:
+                        # Handle interruption.
+                        if getattr(content, "interrupted", False):
+
                             await websocket.send_json({
                                 "type": "interrupted",
                             })
 
-                        input_text = get_transcription_text(
-                            content.input_transcription
+                        # Customer input transcription.
+                        input_text = _get_transcription_text(
+                            getattr(
+                                content,
+                                "input_transcription",
+                                None,
+                            )
                         )
 
                         if input_text:
+
                             await websocket.send_json({
                                 "type": "input_transcription",
                                 "text": input_text,
                             })
 
-                        output_text = get_transcription_text(
-                            content.output_transcription
+                        # Gemini output transcription.
+                        output_text = _get_transcription_text(
+                            getattr(
+                                content,
+                                "output_transcription",
+                                None,
+                            )
                         )
 
                         if output_text:
+
                             await websocket.send_json({
                                 "type": "output_transcription",
                                 "text": output_text,
@@ -317,6 +491,7 @@ async def customer_live_voice(websocket: WebSocket):
                         if model_turn is None:
                             continue
 
+                        # Send generated audio to browser.
                         for part in model_turn.parts or []:
 
                             inline_data = part.inline_data
@@ -331,6 +506,7 @@ async def customer_live_voice(websocket: WebSocket):
 
                             response_audio_chunks += 1
 
+                            # Log first generated audio chunk.
                             if response_audio_chunks == 1:
 
                                 write_log(
@@ -345,6 +521,10 @@ async def customer_live_voice(websocket: WebSocket):
                                 )
 
                             await websocket.send_bytes(audio_data)
+
+            # =================================================
+            # RUN BOTH TASKS CONCURRENTLY
+            # =================================================
 
             audio_task = asyncio.create_task(
                 receive_browser_audio(),
@@ -361,6 +541,10 @@ async def customer_live_voice(websocket: WebSocket):
                 return_when=asyncio.FIRST_COMPLETED,
             )
 
+            # =================================================
+            # HANDLE COMPLETED TASKS
+            # =================================================
+
             for task in done:
 
                 if task.cancelled():
@@ -371,11 +555,15 @@ async def customer_live_voice(websocket: WebSocket):
                 write_log(
                     event="customer_live_task_completed",
                     request_id=request_id,
+
                     task_name=task.get_name(),
+
                     exception_type=(
                         type(exception).__name__
-                        if exception else None
+                        if exception
+                        else None
                     ),
+
                     audio_packets=audio_packet_count,
                     response_events=response_event_count,
                     response_audio_chunks=response_audio_chunks,
@@ -384,6 +572,7 @@ async def customer_live_voice(websocket: WebSocket):
                 if exception:
                     raise exception
 
+            # Cancel remaining tasks.
             for task in pending:
                 task.cancel()
 
@@ -391,6 +580,10 @@ async def customer_live_voice(websocket: WebSocket):
                 *pending,
                 return_exceptions=True,
             )
+
+    # ========================================================
+    # CONNECTION AND ERROR HANDLING
+    # ========================================================
 
     except WebSocketDisconnect:
         pass
@@ -407,23 +600,36 @@ async def customer_live_voice(websocket: WebSocket):
         )
 
         try:
+
             await websocket.send_json({
                 "type": "error",
-                "message": "The live voice session encountered an error.",
+                "message": (
+                    "The live voice session encountered an error."
+                ),
             })
+
         except Exception:
             pass
+
+    # ========================================================
+    # CLEANUP
+    # ========================================================
 
     finally:
 
         for task in (audio_task, response_task):
+
             if task and not task.done():
                 task.cancel()
 
         if client is not None:
+
             try:
+
                 await client.aio.aclose()
+
             except Exception as cleanup_error:
+
                 log_exception(
                     event="customer_live_cleanup_failed",
                     error=cleanup_error,
@@ -433,15 +639,22 @@ async def customer_live_voice(websocket: WebSocket):
         write_log(
             event="customer_live_disconnected",
             request_id=request_id,
+
             duration_ms=round(
-                (time.perf_counter() - started_at) * 1000
+                (
+                    time.perf_counter()
+                    - started_at
+                ) * 1000
             ),
+
             audio_packets=audio_packet_count,
             response_events=response_event_count,
             response_audio_chunks=response_audio_chunks,
         )
 
         try:
+
             await websocket.close(code=1000)
+
         except Exception:
             pass

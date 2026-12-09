@@ -24,8 +24,8 @@ def get_whisper_model():
 
 def transcribe_audio(
     audio_path: str,
-    language: str = None,
-    request_id: str = None
+    language: str = None,  # type: ignore
+    request_id: str = None # type: ignore
 ) -> dict:
 
     start_time = time.perf_counter()
