@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import './App.css'
 import VoiceWorkspace from './components/VoiceWorkspace'
+import CustomerLiveVoiceWorkspace from './components/CustomerLiveVoiceWorkspace'
 
 type Theme = 'dark' | 'light'
 
@@ -84,6 +85,11 @@ function App() {
     )
   }
 
+  // Isolated route for testing the new customer live voice experience.
+  if (window.location.pathname === '/customer-live-test') {
+    return <CustomerLiveVoiceWorkspace />
+  }
+
   return (
     <div className="app-shell">
 
@@ -124,7 +130,7 @@ function App() {
           </button>
 
           <a href="#demo" className="nav-cta">
-            Start Recording ↗
+            Start Talking ↗
           </a>
         </div>
       </header>
@@ -154,7 +160,7 @@ function App() {
 
             <div className="hero-actions">
               <a href="#demo" className="primary-cta">
-                Start Recording
+                Start Talking
                 <span>↗</span>
               </a>
 
@@ -457,7 +463,7 @@ function App() {
             </p>
 
             <a href="#demo" className="primary-cta">
-              Start Recording ↗
+              Start Talking ↗
             </a>
           </div>
 

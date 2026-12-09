@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.transcribe import transcribe_audio
 from backend.app_logger import write_log, log_exception
+from backend.customer_live_voice import router as customer_live_voice_router
 # rom backend.customer_recordings import router as customer_recordings_router 
 import base64
 
@@ -19,6 +20,8 @@ from backend.customer_tts import generate_customer_speech
 
 
 app = FastAPI(title="VoiceNest STT Service")
+
+app.include_router(customer_live_voice_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
