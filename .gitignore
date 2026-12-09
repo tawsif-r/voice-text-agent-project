@@ -5,3 +5,6 @@ test_gemini_stt.py
 __pycache__/
 *.py[cod]
 logs/
+
+# Additional Python virtual environment
+.venv-new/
