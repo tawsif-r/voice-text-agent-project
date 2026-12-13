@@ -1,0 +1,427 @@
+[1mdiff --git a/README.md b/README.md[m
+[1mindex 71c6985..d9415c3 100644[m
+[1m--- a/README.md[m
+[1m+++ b/README.md[m
+[36m@@ -1,93 +1,121 @@[m
+[31m-# speech_to_text[m
+[32m+[m[32m# Speech to Text[m
+ [m
+[32m+[m[32mTranscribes an audio file locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), running the Whisper `small` model on the CPU, and generates responses with the Google Gemini API.[m
+ [m
+[32m+[m[32m| Script | What it does |[m
+[32m+[m[32m|---|---|[m
+[32m+[m[32m| [transcribe.py](transcribe.py) | Transcribes `audio.wav` to text. |[m
+[32m+[m[32m| [gemini_llm.py](gemini_llm.py) | Sends a prompt to Gemini and prints the response. |[m
+ [m
+[31m-## Getting started[m
+[32m+[m[32mSee [docs/architecture.md](docs/architecture.md) for the system design and [docs/next-step-voice-app.md](docs/next-step-voice-app.md) for the planned live-recording app.[m
+ [m
+[31m-To make it easy for you to get started with GitLab, here's a list of recommended next steps.[m
+[32m+[m[32m## Requirements[m
+ [m
+[31m-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)![m
+[32m+[m[32m- Python 3.10 or newer (tested with 3.14)[m
+[32m+[m[32m- About 500 MB of free disk space for the model, which downloads on the first run[m
+[32m+[m[32m- An internet connection for that first run, and for every Gemini request[m
+[32m+[m[32m- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)[m
+ [m
+[31m-## Add your files[m
+[32m+[m[32mYou don't need to install FFmpeg separately, because the PyAV wheels bundle it.[m
+ [m
+[31m-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files[m
+[31m-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:[m
+[32m+[m[32m## Setup[m
+ [m
+[32m+[m[32m```bash[m
+[32m+[m[32mcd speech-to-text[m
+[32m+[m[32mpython -m venv .venv[m
+[32m+[m[32msource .venv/bin/activate[m
+[32m+[m[32mpip install -r requirements.txt[m
+ ```[m
+[31m-cd existing_repo[m
+[31m-git remote add origin http://119.148.19.197/meghla-zaman/speech_to_text.git[m
+[31m-git branch -M main[m
+[31m-git push -uf origin main[m
+[32m+[m
+[32m+[m[32mCreate a `.env` file in the project root with your Gemini key:[m
+[32m+[m
+[32m+[m[32m```bash[m
+[32m+[m[32mGEMINI_API_KEY=your-key-here[m
+ ```[m
+ [m
+[31m-## Integrate with your tools[m
+[32m+[m[32m`.env` is in `.gitignore`. Never commit it.[m
+ [m
+[31m-* [Set up project integrations](http://119.148.19.197/meghla-zaman/speech_to_text/-/settings/integrations)[m
+[32m+[m[32m> **Why does `requirements.txt` pin `av<17`?** faster-whisper 1.2.1 passes `metadata_errors` to `av.open()`, and PyAV 17 and later no longer accept it. With a newer PyAV, the script fails with:[m
+[32m+[m[32m> `TypeError: open() got an unexpected keyword argument 'metadata_errors'`[m
+ [m
+[31m-## Collaborate with your team[m
+[32m+[m[32m## Run[m
+ [m
+[31m-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)[m
+[31m-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)[m
+[31m-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)[m
+[31m-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)[m
+[31m-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)[m
+[32m+[m[32m### Transcribe[m
+ [m
+[31m-## Test and Deploy[m
+[32m+[m[32mPut the audio file in this directory as `audio.wav`, then run:[m
+ [m
+[31m-Use the built-in continuous integration in GitLab.[m
+[32m+[m[32m```bash[m
+[32m+[m[32msource .venv/bin/activate[m
+[32m+[m[32mpython transcribe.py[m
+[32m+[m[32m```[m
+ [m
+[31m-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)[m
+[31m-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)[m
+[31m-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)[m
+[31m-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)[m
+[31m-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)[m
+[32m+[m[32mOr skip activating the venv:[m
+ [m
+[31m-***[m
+[32m+[m[32m```bash[m
+[32m+[m[32m.venv/bin/python transcribe.py[m
+[32m+[m[32m```[m
+ [m
+[31m-# Editing this README[m
+[32m+[m[32mExample output:[m
+ [m
+[31m-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.[m
+[32m+[m[32m```[m
+[32m+[m[32mDetected language: en[m
+[32m+[m[32m The stale smell of old beer lingers.[m
+[32m+[m[32m It takes heat to bring out the odor.[m
+[32m+[m[32m ...[m
+[32m+[m[32m```[m
+ [m
+[31m-## Suggestions for a good README[m
+[32m+[m[32mThe first run downloads the model into `~/.cache/huggingface/hub/`. Later runs use the cached copy and work offline.[m
+ [m
+[31m-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.[m
+[32m+[m[32m### Ask Gemini[m
+ [m
+[31m-## Name[m
+[31m-Choose a self-explaining name for your project.[m
+[32m+[m[32m```bash[m
+[32m+[m[32m.venv/bin/python gemini_llm.py[m
+[32m+[m[32m```[m
+ [m
+[31m-## Description[m
+[31m-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.[m
+[32m+[m[32mThe script prompts for input and prints the response:[m
+ [m
+[31m-## Badges[m
+[31m-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.[m
+[32m+[m[32m```[m
+[32m+[m[32mEnter your prompt: Summarize: the stale smell of old beer lingers.[m
+ [m
+[31m-## Visuals[m
+[31m-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.[m
+[32m+[m[32mGemini Response:[m
+[32m+[m[32m...[m
+[32m+[m[32m```[m
+ [m
+[31m-## Installation[m
+[31m-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.[m
+[32m+[m[32mYou can also import it from other code:[m
+ [m
+[31m-## Usage[m
+[31m-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.[m
+[32m+[m[32m```python[m
+[32m+[m[32mfrom gemini_llm import generate_response[m
+[32m+[m
+[32m+[m[32mprint(generate_response("Hello"))[m
+[32m+[m[32m```[m
+ [m
+[31m-## Support[m
+[31m-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.[m
+[32m+[m[32mRight now the two scripts run separately. To send a transcript to Gemini, copy the text from `transcribe.py` into `gemini_llm.py`.[m
+ [m
+[31m-## Roadmap[m
+[31m-If you have ideas for releases in the future, it is a good idea to list them in the README.[m
+[32m+[m[32m## Configuration[m
+ [m
+[31m-## Contributing[m
+[31m-State if you are open to contributions and what your requirements are for accepting them.[m
+[32m+[m[32mChange these settings at the top of [transcribe.py](transcribe.py):[m
+ [m
+[31m-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.[m
+[32m+[m[32m| Setting | Current value | Notes |[m
+[32m+[m[32m|---|---|---|[m
+[32m+[m[32m| Model size | `"small"` | Options are `tiny`, `base`, `small`, `medium`, `large-v3`. Larger models are more accurate but slower. |[m
+[32m+[m[32m| `device` | `"cpu"` | Use `"cuda"` on an NVIDIA GPU, which needs CUDA and cuDNN. |[m
+[32m+[m[32m| `compute_type` | `"int8"` | Good for CPU. On a GPU, use `"float16"`. |[m
+[32m+[m[32m| `cpu_threads` | `4` | Set this to the number of CPU cores you want to use. |[m
+[32m+[m[32m| Input file | `"audio.wav"` | Any format FFmpeg can read works, such as mp3, m4a or flac. |[m
+[32m+[m[32m| `beam_size` | `3` | Higher values can be slightly more accurate but are slower. |[m
+[32m+[m[32m| `vad_filter` | `True` | Skips silent parts before transcribing. |[m
+ [m
+[31m-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.[m
+[32m+[m[32mGemini settings live in [gemini_llm.py](gemini_llm.py):[m
+ [m
+[31m-## Authors and acknowledgment[m
+[31m-Show your appreciation to those who have contributed to the project.[m
+[32m+[m[32m| Setting | Current value | Notes |[m
+[32m+[m[32m|---|---|---|[m
+[32m+[m[32m| `MODEL` | `"gemini-3.8-flash"` | Any Gemini model your key can access. |[m
+[32m+[m[32m| `GEMINI_API_KEY` | from `.env` | Loaded with `python-dotenv`. |[m
+ [m
+[31m-## License[m
+[31m-For open source projects, say how it is licensed.[m
+[32m+[m[32m## Troubleshooting[m
+ [m
+[31m-## Project status[m
+[31m-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.[m
+[32m+[m[32m- **`metadata_errors` TypeError:** run `pip install "av<17"` (see Setup).[m
+[32m+[m[32m- **Slow transcription:** use a smaller model, such as `base`, or raise `cpu_threads`.[m
+[32m+[m[32m- **Wrong language detected:** pass a language explicitly, for example `model.transcribe("audio.wav", language="en", ...)`.[m
+[32m+[m[32m- **`GEMINI_API_KEY is missing`:** create `.env` in the project root (see Setup).[m
+[32m+[m[32m- **`ModuleNotFoundError: No module named 'google'`:** run `pip install -r requirements.txt` inside the venv.[m
+[1mdiff --git a/backup_codes/README.md b/backup_codes/README.md[m
+[1mdeleted file mode 100644[m
+[1mindex d9415c3..0000000[m
+[1m--- a/backup_codes/README.md[m
+[1m+++ /dev/null[m
+[36m@@ -1,121 +0,0 @@[m
+[31m-# Speech to Text[m
+[31m-[m
+[31m-Transcribes an audio file locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), running the Whisper `small` model on the CPU, and generates responses with the Google Gemini API.[m
+[31m-[m
+[31m-| Script | What it does |[m
+[31m-|---|---|[m
+[31m-| [transcribe.py](transcribe.py) | Transcribes `audio.wav` to text. |[m
+[31m-| [gemini_llm.py](gemini_llm.py) | Sends a prompt to Gemini and prints the response. |[m
+[31m-[m
+[31m-See [docs/architecture.md](docs/architecture.md) for the system design and [docs/next-step-voice-app.md](docs/next-step-voice-app.md) for the planned live-recording app.[m
+[31m-[m
+[31m-## Requirements[m
+[31m-[m
+[31m-- Python 3.10 or newer (tested with 3.14)[m
+[31m-- About 500 MB of free disk space for the model, which downloads on the first run[m
+[31m-- An internet connection for that first run, and for every Gemini request[m
+[31m-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)[m
+[31m-[m
+[31m-You don't need to install FFmpeg separately, because the PyAV wheels bundle it.[m
+[31m-[m
+[31m-## Setup[m
+[31m-[m
+[31m-```bash[m
+[31m-cd speech-to-text[m
+[31m-python -m venv .venv[m
+[31m-source .venv/bin/activate[m
+[31m-pip install -r requirements.txt[m
+[31m-```[m
+[31m-[m
+[31m-Create a `.env` file in the project root with your Gemini key:[m
+[31m-[m
+[31m-```bash[m
+[31m-GEMINI_API_KEY=your-key-here[m
+[31m-```[m
+[31m-[m
+[31m-`.env` is in `.gitignore`. Never commit it.[m
+[31m-[m
+[31m-> **Why does `requirements.txt` pin `av<17`?** faster-whisper 1.2.1 passes `metadata_errors` to `av.open()`, and PyAV 17 and later no longer accept it. With a newer PyAV, the script fails with:[m
+[31m-> `TypeError: open() got an unexpected keyword argument 'metadata_errors'`[m
+[31m-[m
+[31m-## Run[m
+[31m-[m
+[31m-### Transcribe[m
+[31m-[m
+[31m-Put the audio file in this directory as `audio.wav`, then run:[m
+[31m-[m
+[31m-```bash[m
+[31m-source .venv/bin/activate[m
+[31m-python transcribe.py[m
+[31m-```[m
+[31m-[m
+[31m-Or skip activating the venv:[m
+[31m-[m
+[31m-```bash[m
+[31m-.venv/bin/python transcribe.py[m
+[31m-```[m
+[31m-[m
+[31m-Example output:[m
+[31m-[m
+[31m-```[m
+[31m-Detected language: en[m
+[31m- The stale smell of old beer lingers.[m
+[31m- It takes heat to bring out the odor.[m
+[31m- ...[m
+[31m-```[m
+[31m-[m
+[31m-The first run downloads the model into `~/.cache/huggingface/hub/`. Later runs use the cached copy and work offline.[m
+[31m-[m
+[31m-### Ask Gemini[m
+[31m-[m
+[31m-```bash[m
+[31m-.venv/bin/python gemini_llm.py[m
+[31m-```[m
+[31m-[m
+[31m-The script prompts for input and prints the response:[m
+[31m-[m
+[31m-```[m
+[31m-Enter your prompt: Summarize: the stale smell of old beer lingers.[m
+[31m-[m
+[31m-Gemini Response:[m
+[31m-...[m
+[31m-```[m
+[31m-[m
+[31m-You can also import it from other code:[m
+[31m-[m
+[31m-```python[m
+[31m-from gemini_llm import generate_response[m
+[31m-[m
+[31m-print(generate_response("Hello"))[m
+[31m-```[m
+[31m-[m
+[31m-Right now the two scripts run separately. To send a transcript to Gemini, copy the text from `transcribe.py` into `gemini_llm.py`.[m
+[31m-[m
+[31m-## Configuration[m
+[31m-[m
+[31m-Change these settings at the top of [transcribe.py](transcribe.py):[m
+[31m-[m
+[31m-| Setting | Current value | Notes |[m
+[31m-|---|---|---|[m
+[31m-| Model size | `"small"` | Options are `tiny`, `base`, `small`, `medium`, `large-v3`. Larger models are more accurate but slower. |[m
+[31m-| `device` | `"cpu"` | Use `"cuda"` on an NVIDIA GPU, which needs CUDA and cuDNN. |[m
+[31m-| `compute_type` | `"int8"` | Good for CPU. On a GPU, use `"float16"`. |[m
+[31m-| `cpu_threads` | `4` | Set this to the number of CPU cores you want to use. |[m
+[31m-| Input file | `"audio.wav"` | Any format FFmpeg can read works, such as mp3, m4a or flac. |[m
+[31m-| `beam_size` | `3` | Higher values can be slightly more accurate but are slower. |[m
+[31m-| `vad_filter` | `True` | Skips silent parts before transcribing. |[m
+[31m-[m
+[31m-Gemini settings live in [gemini_llm.py](gemini_llm.py):[m
+[31m-[m
+[31m-| Setting | Current value | Notes |[m
+[31m-|---|---|---|[m
+[31m-| `MODEL` | `"gemini-3.8-flash"` | Any Gemini model your key can access. |[m
+[31m-| `GEMINI_API_KEY` | from `.env` | Loaded with `python-dotenv`. |[m
+[31m-[m
+[31m-## Troubleshooting[m
+[31m-[m
+[31m-- **`metadata_errors` TypeError:** run `pip install "av<17"` (see Setup).[m
+[31m-- **Slow transcription:** use a smaller model, such as `base`, or raise `cpu_threads`.[m
+[31m-- **Wrong language detected:** pass a language explicitly, for example `model.transcribe("audio.wav", language="en", ...)`.[m
+[31m-- **`GEMINI_API_KEY is missing`:** create `.env` in the project root (see Setup).[m
+[31m-- **`ModuleNotFoundError: No module named 'google'`:** run `pip install -r requirements.txt` inside the venv.[m
+[1mdiff --git a/customer-frontend/package-lock.json b/customer-frontend/package-lock.json[m
+[1mindex 901ba84..a7a55b9 100644[m
+[1m--- a/customer-frontend/package-lock.json[m
+[1m+++ b/customer-frontend/package-lock.json[m
+[36m@@ -740,9 +740,6 @@[m
+         "arm64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -760,9 +757,6 @@[m
+         "arm64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "musl"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -780,9 +774,6 @@[m
+         "ppc64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -800,9 +791,6 @@[m
+         "s390x"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -820,9 +808,6 @@[m
+         "x64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -840,9 +825,6 @@[m
+         "x64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "musl"[m
+[31m-      ],[m
+       "license": "MIT",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -1559,9 +1541,9 @@[m
+       "license": "MIT"[m
+     },[m
+     "node_modules/cross-spawn": {[m
+[31m-      "version": "7.0.6",[m
+[31m-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",[m
+[31m-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",[m
+[32m+[m[32m      "version": "7.1.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",[m
+       "dev": true,[m
+       "license": "MIT",[m
+       "dependencies": {[m
+[36m@@ -2480,9 +2462,6 @@[m
+         "arm64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MPL-2.0",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -2504,9 +2483,6 @@[m
+         "arm64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "musl"[m
+[31m-      ],[m
+       "license": "MPL-2.0",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -2528,9 +2504,6 @@[m
+         "x64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "glibc"[m
+[31m-      ],[m
+       "license": "MPL-2.0",[m
+       "optional": true,[m
+       "os": [[m
+[36m@@ -2552,9 +2525,6 @@[m
+         "x64"[m
+       ],[m
+       "dev": true,[m
+[31m-      "libc": [[m
+[31m-        "musl"[m
+[31m-      ],[m
+       "license": "MPL-2.0",[m
+       "optional": true,[m
+       "os": [[m

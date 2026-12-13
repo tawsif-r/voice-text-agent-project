@@ -1,0 +1,330 @@
+
+import asyncio
+import os
+import time
+import uuid
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import APIRouter, WebSocket
+from fastapi.websockets import WebSocketDisconnect
+from google import genai
+from google.genai import types
+
+from backend.app_logger import write_log, log_exception
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
+
+router = APIRouter()
+
+LIVE_MODEL = os.getenv(
+    "GEMINI_LIVE_MODEL",
+    "gemini-3.1-flash-live-preview",
+)
+
+ALLOWED_ORIGINS = {
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+}
+
+MAX_AUDIO_CHUNK_BYTES = 64 * 1024
+
+
+def get_transcription_text(transcription):
+    if transcription is None:
+        return None
+
+    text = getattr(transcription, "text", None)
+
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+
+    return None
+
+
+@router.websocket("/customer/live")
+async def customer_live_voice(websocket: WebSocket):
+
+    request_id = str(uuid.uuid4())
+    started_at = time.perf_counter()
+
+    origin = websocket.headers.get("origin")
+
+    if origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        await websocket.send_json({
+            "type": "error",
+            "message": "Voice service is not configured.",
+        })
+        await websocket.close(code=1011)
+        return
+
+    client = None
+    audio_task = None
+    response_task = None
+
+    audio_packet_count = 0
+    response_event_count = 0
+    response_audio_chunks = 0
+
+    try:
+
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                api_version="v1beta"
+            ),
+        )
+
+        config = types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+            system_instruction=(
+                "You are VoiceNest, a helpful customer service voice assistant. "
+                "Speak naturally, clearly, and concisely. "
+                "Understand the customer's request before responding. "
+                "Never invent order details or business policies. "
+                "Ask a short clarification question when necessary. "
+                "For this initial MVP, communicate in English."
+            ),
+        )
+
+        async with client.aio.live.connect(
+            model=LIVE_MODEL,
+            config=config,
+        ) as session:
+
+            write_log(
+                event="customer_live_connected",
+                request_id=request_id,
+                model=LIVE_MODEL,
+            )
+
+            await websocket.send_json({
+                "type": "connected",
+                "request_id": request_id,
+            })
+
+            async def receive_browser_audio():
+
+                nonlocal audio_packet_count
+
+                while True:
+
+                    message = await websocket.receive()
+
+                    if message["type"] == "websocket.disconnect":
+                        return "browser_disconnected"
+
+                    audio_chunk = message.get("bytes")
+
+                    if not audio_chunk:
+                        continue
+
+                    if len(audio_chunk) > MAX_AUDIO_CHUNK_BYTES:
+                        raise ValueError("Audio chunk exceeds allowed size.")
+
+                    if len(audio_chunk) % 2 != 0:
+                        raise ValueError("Invalid PCM16 audio chunk.")
+
+                    audio_packet_count += 1
+
+                    if audio_packet_count == 1:
+                        write_log(
+                            event="customer_live_audio_received",
+                            request_id=request_id,
+                        )
+
+                    await session.send_realtime_input(
+                        audio=types.Blob(
+                            data=audio_chunk,
+                            mime_type="audio/pcm;rate=16000",
+                        )
+                    )
+
+            async def receive_gemini_events():
+
+                nonlocal response_event_count
+                nonlocal response_audio_chunks
+
+                while True:
+
+                    async for message in session.receive():
+
+                        response_event_count += 1
+
+                        content = message.server_content
+
+                        if content is None:
+                            continue
+
+                        if content.interrupted:
+                            await websocket.send_json({
+                                "type": "interrupted",
+                            })
+
+                        input_text = get_transcription_text(
+                            content.input_transcription
+                        )
+
+                        if input_text:
+                            await websocket.send_json({
+                                "type": "input_transcription",
+                                "text": input_text,
+                            })
+
+                        output_text = get_transcription_text(
+                            content.output_transcription
+                        )
+
+                        if output_text:
+                            await websocket.send_json({
+                                "type": "output_transcription",
+                                "text": output_text,
+                            })
+
+                        model_turn = content.model_turn
+
+                        if model_turn is None:
+                            continue
+
+                        for part in model_turn.parts or []:
+
+                            inline_data = part.inline_data
+
+                            if inline_data is None:
+                                continue
+
+                            audio_data = inline_data.data
+
+                            if not audio_data:
+                                continue
+
+                            response_audio_chunks += 1
+
+                            if response_audio_chunks == 1:
+
+                                write_log(
+                                    event="customer_live_first_response",
+                                    request_id=request_id,
+                                    duration_ms=round(
+                                        (
+                                            time.perf_counter()
+                                            - started_at
+                                        ) * 1000
+                                    ),
+                                )
+
+                            await websocket.send_bytes(audio_data)
+
+            audio_task = asyncio.create_task(
+                receive_browser_audio(),
+                name="customer_browser_audio",
+            )
+
+            response_task = asyncio.create_task(
+                receive_gemini_events(),
+                name="customer_gemini_response",
+            )
+
+            done, pending = await asyncio.wait(
+                {audio_task, response_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            for task in done:
+
+                if task.cancelled():
+                    continue
+
+                exception = task.exception()
+
+                write_log(
+                    event="customer_live_task_completed",
+                    request_id=request_id,
+                    task_name=task.get_name(),
+                    exception_type=(
+                        type(exception).__name__
+                        if exception else None
+                    ),
+                    audio_packets=audio_packet_count,
+                    response_events=response_event_count,
+                    response_audio_chunks=response_audio_chunks,
+                )
+
+                if exception:
+                    raise exception
+
+            for task in pending:
+                task.cancel()
+
+            await asyncio.gather(
+                *pending,
+                return_exceptions=True,
+            )
+
+    except WebSocketDisconnect:
+        pass
+
+    except asyncio.CancelledError:
+        raise
+
+    except Exception as exc:
+
+        log_exception(
+            event="customer_live_failed",
+            error=exc,
+            request_id=request_id,
+        )
+
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": "The live voice session encountered an error.",
+            })
+        except Exception:
+            pass
+
+    finally:
+
+        for task in (audio_task, response_task):
+            if task and not task.done():
+                task.cancel()
+
+        if client is not None:
+            try:
+                await client.aio.aclose()
+            except Exception as cleanup_error:
+                log_exception(
+                    event="customer_live_cleanup_failed",
+                    error=cleanup_error,
+                    request_id=request_id,
+                )
+
+        write_log(
+            event="customer_live_disconnected",
+            request_id=request_id,
+            duration_ms=round(
+                (time.perf_counter() - started_at) * 1000
+            ),
+            audio_packets=audio_packet_count,
+            response_events=response_event_count,
+            response_audio_chunks=response_audio_chunks,
+        )
+
+        try:
+            await websocket.close(code=1000)
+        except Exception:
+            pass

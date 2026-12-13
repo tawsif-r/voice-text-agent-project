@@ -18,7 +18,7 @@ class CustomerPcm16Processor extends AudioWorkletProcessor {
 
     if (!inputChannels || inputChannels.length === 0) return true
 
-    const frameCount = inputChannels[0].length
+    const frameCount = inputChannels[0].length 
     if (frameCount === 0) return true
 
     const mono = new Float32Array(frameCount)
