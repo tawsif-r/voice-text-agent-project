@@ -68,7 +68,7 @@ def transcribe_audio(
     "language": detected_language,
     "audio_duration_seconds": round(info.duration, 2)
 }
-        
+
 
     except Exception as error:
         log_exception(
