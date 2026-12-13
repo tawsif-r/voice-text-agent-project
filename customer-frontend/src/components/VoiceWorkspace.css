@@ -151,6 +151,41 @@
   margin-top: 20px;
 }
 
+/* Recording Timer */
+.recording-timer {
+  margin: 24px auto 15px;
+  font-size: 32px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #8985ff;
+  letter-spacing: 2px;
+}
+
+/* Real-time Audio Waveform */
+.recording-waveform {
+  height: 70px;
+  max-width: 480px;
+  margin: 25px auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.recording-waveform span {
+  display: block;
+  width: 5px;
+  min-height: 4px;
+  border-radius: 10px;
+  background: #8985ff;
+  transition: height 0.08s ease;
+  opacity: 0.45;
+}
+
+.recording-waveform.active span {
+  opacity: 1;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.3;
@@ -168,5 +203,18 @@
 
   .workspace-header h2 {
     font-size: 36px;
+  }
+
+  .recording-waveform {
+    gap: 3px;
+    max-width: 100%;
+  }
+
+  .recording-waveform span {
+    width: 4px;
+  }
+
+  .recording-timer {
+    font-size: 28px;
   }
 }
