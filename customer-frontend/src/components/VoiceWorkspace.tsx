@@ -1,48 +1,55 @@
 import { useEffect, useRef, useState } from "react";
 import "./VoiceWorkspace.css";
-import { sendCustomerVoice } from "../customer-services/customerVoiceApi";
-import axios from "axios";
+import { createCustomerLiveVoiceSocket } from "../customer-services/customerLiveVoiceApi";
 
 const WAVEFORM_BAR_COUNT = 32;
+const OUTPUT_SAMPLE_RATE = 24000;
+const CONNECTION_TIMEOUT = 15000;
 
-const SUPPORTED_AUDIO_MIME_TYPES = [
-  "audio/webm;codecs=opus",
-  "audio/ogg;codecs=opus",
-  "audio/mp4",
-];
+type LiveVoiceEvent = {
+  type: string;
+  text?: string;
+  message?: string;
+  request_id?: string;
+};
+
+function appendText(previous: string, next: string) {
+  if (!next?.trim()) return previous;
+
+  return previous
+    ? `${previous} ${next}`.trim()
+    : next.trim();
+}
 
 function VoiceWorkspace() {
   const [isRecording, setIsRecording] = useState(false);
-  const [audioURL, setAudioURL] = useState<string | null>(null);
-  const [ttsAudioURL, setTtsAudioURL] = useState<string | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
 
   const [error, setError] = useState("");
   const [elapsedTime, setElapsedTime] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
 
   const [transcript, setTranscript] = useState("");
-  const [detectedLanguage, setDetectedLanguage] = useState("");
   const [aiResponse, setAiResponse] = useState("");
-
-  const [transcriptionStatus, setTranscriptionStatus] = useState<
-    "success" | "failed" | ""
-  >("");
 
   const [waveform, setWaveform] = useState<number[]>(
     Array(WAVEFORM_BAR_COUNT).fill(4)
   );
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-
+  const socketRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
 
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const microphoneSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const audioWorkletRef = useRef<AudioWorkletNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+
+  const animationFrameRef = useRef<number | null>(null);
   const recordingStartTimeRef = useRef<number | null>(null);
 
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const requestIdRef = useRef(0);
+  const audioSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const nextPlaybackTimeRef = useRef(0);
+
+  const intentionalCloseRef = useRef(false);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -69,41 +76,90 @@ function VoiceWorkspace() {
     ).padStart(2, "0")}`;
   };
 
-  const cleanupAudio = () => {
-    if (animationFrameRef.current !== null) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
-    }
+  const stopAudioPlayback = () => {
+    audioSourcesRef.current.forEach((source) => {
+      try {
+        source.stop();
+      } catch {
+        // The source may already have stopped.
+      }
 
-    if (audioContextRef.current) {
-      void audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore already disconnected sources.
+      }
+    });
 
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
+    audioSourcesRef.current.clear();
 
-    setWaveform(Array(WAVEFORM_BAR_COUNT).fill(4));
+    const audioContext = audioContextRef.current;
+
+    nextPlaybackTimeRef.current = audioContext
+      ? audioContext.currentTime
+      : 0;
   };
 
-  const startWaveform = (stream: MediaStream) => {
-    const audioContext = new AudioContext();
-    const analyser = audioContext.createAnalyser();
+  const playOutputAudio = (audioData: ArrayBuffer) => {
+    const audioContext = audioContextRef.current;
 
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.75;
+    if (!audioContext || audioContext.state === "closed") return;
 
-    const microphone = audioContext.createMediaStreamSource(stream);
-    microphone.connect(analyser);
+    if (audioData.byteLength < 2) return;
 
-    audioContextRef.current = audioContext;
+    const sampleCount = Math.floor(audioData.byteLength / 2);
 
-    const frequencyData = new Uint8Array(analyser.frequencyBinCount);
+    const audioBuffer = audioContext.createBuffer(
+      1,
+      sampleCount,
+      OUTPUT_SAMPLE_RATE
+    );
+
+    const channelData = audioBuffer.getChannelData(0);
+    const dataView = new DataView(audioData);
+
+    for (let index = 0; index < sampleCount; index++) {
+      const sample = dataView.getInt16(index * 2, true);
+      channelData[index] = sample / 32768;
+    }
+
+    const source = audioContext.createBufferSource();
+
+    source.buffer = audioBuffer;
+    source.connect(audioContext.destination);
+
+    const startTime = Math.max(
+      audioContext.currentTime + 0.02,
+      nextPlaybackTimeRef.current
+    );
+
+    nextPlaybackTimeRef.current =
+      startTime + audioBuffer.duration;
+
+    audioSourcesRef.current.add(source);
+
+    source.onended = () => {
+      audioSourcesRef.current.delete(source);
+      source.disconnect();
+    };
+
+    source.start(startTime);
+  };
+
+  const updateWaveform = () => {
+    const analyser = analyserRef.current;
+
+    if (!analyser) return;
+
+    const frequencyData = new Uint8Array(
+      analyser.frequencyBinCount
+    );
+
     let lastUpdate = 0;
 
-    const updateWaveform = (timestamp: number) => {
+    const animate = (timestamp: number) => {
+      if (!analyserRef.current) return;
+
       analyser.getByteFrequencyData(frequencyData);
 
       if (timestamp - lastUpdate >= 50) {
@@ -116,7 +172,10 @@ function VoiceWorkspace() {
 
             const volume = frequencyData[position] || 0;
 
-            return Math.max(4, Math.min(60, (volume / 255) * 60));
+            return Math.max(
+              4,
+              Math.min(60, (volume / 255) * 60)
+            );
           }
         );
 
@@ -125,255 +184,362 @@ function VoiceWorkspace() {
       }
 
       animationFrameRef.current =
-        requestAnimationFrame(updateWaveform);
+        requestAnimationFrame(animate);
     };
 
     animationFrameRef.current =
-      requestAnimationFrame(updateWaveform);
+      requestAnimationFrame(animate);
   };
 
-  const uploadCustomerRecording = async (audioBlob: Blob) => {
-    const controller = new AbortController();
-    const currentRequestId = ++requestIdRef.current;
+  const cleanupAudio = async () => {
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
 
-    abortControllerRef.current = controller;
+    stopAudioPlayback();
 
-    setIsUploading(true);
-    setError("");
-    setTranscript("");
-    setDetectedLanguage("");
-    setAiResponse("");
-    setTtsAudioURL(null);
-    setTranscriptionStatus("");
+    audioWorkletRef.current?.port.close();
+    audioWorkletRef.current?.disconnect();
+    audioWorkletRef.current = null;
+
+    microphoneSourceRef.current?.disconnect();
+    microphoneSourceRef.current = null;
+
+    analyserRef.current?.disconnect();
+    analyserRef.current = null;
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => {
+        track.stop();
+      });
+
+      streamRef.current = null;
+    }
+
+    const audioContext = audioContextRef.current;
+    audioContextRef.current = null;
+
+    if (audioContext && audioContext.state !== "closed") {
+      await audioContext.close();
+    }
+
+    setWaveform(Array(WAVEFORM_BAR_COUNT).fill(4));
+  };
+
+  const handleSocketMessage = (event: MessageEvent) => {
+    if (event.data instanceof ArrayBuffer) {
+      playOutputAudio(event.data);
+      return;
+    }
+
+    if (event.data instanceof Blob) {
+      void event.data.arrayBuffer().then(playOutputAudio);
+      return;
+    }
+
+    if (typeof event.data !== "string") return;
+
+    let message: LiveVoiceEvent;
 
     try {
-      console.log("Uploading audio MIME type:", audioBlob.type);
-      console.log("Uploading audio size:", audioBlob.size);
+      message = JSON.parse(event.data) as LiveVoiceEvent;
+    } catch {
+      console.error("Invalid live voice event received.");
+      return;
+    }
 
-      const result = await sendCustomerVoice(
-        audioBlob,
-        controller.signal
-      );
+    switch (message.type) {
+      case "connected":
+        break;
 
-      if (
-        controller.signal.aborted ||
-        currentRequestId !== requestIdRef.current
-      ) {
-        return;
-      }
+      case "input_transcription":
+        if (message.text) {
+          setTranscript((previous) =>
+            appendText(previous, message.text!)
+          );
+        }
+        break;
 
-      console.log("Customer voice processing completed.");
-      console.log("Detected language:", result.language);
-      console.log("Transcript received:", Boolean(result.transcript));
+      case "output_transcription":
+        if (message.text) {
+          setAiResponse((previous) =>
+            appendText(previous, message.text!)
+          );
+        }
+        break;
 
-      setTranscript(result.transcript || "");
-      setDetectedLanguage(result.language || "unknown");
-      setAiResponse(result.response || "");
+      case "interrupted":
+        stopAudioPlayback();
+        break;
 
-      if (result.audio_base64 && result.audio_mime_type) {
-        const audioURL = `data:${result.audio_mime_type};base64,${result.audio_base64}`;
-        setTtsAudioURL(audioURL);
-      }
+      case "error":
+        setError(
+          message.message || "The live voice service returned an error."
+        );
+        break;
 
-      setTranscriptionStatus("success");
-
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        axios.isCancel(err) ||
-        currentRequestId !== requestIdRef.current
-      ) {
-        return;
-      }
-
-      console.error("Customer voice processing failed:", err);
-
-      setTranscriptionStatus("failed");
-
-      setError(
-        axios.isAxiosError(err)
-          ? err.response?.data?.detail || err.message
-          : err instanceof Error
-            ? err.message
-            : "Voice processing failed."
-      );
-
-    } finally {
-      if (currentRequestId === requestIdRef.current) {
-        abortControllerRef.current = null;
-        setIsUploading(false);
-      }
+      default:
+        console.warn("Unknown live voice event:", message.type);
     }
   };
 
-  const cancelProcessing = () => {
-    requestIdRef.current++;
+  const waitForConnection = (socket: WebSocket) => {
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        reject(new Error("Live voice connection timed out."));
+      }, CONNECTION_TIMEOUT);
 
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
+      const originalHandler = socket.onmessage;
 
-    setIsUploading(false);
-    setTranscriptionStatus("");
-    setTranscript("");
-    setDetectedLanguage("");
-    setAiResponse("");
-    setTtsAudioURL(null);
-    setError("Voice processing cancelled.");
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        socket.removeEventListener("close", handleClose);
+        socket.removeEventListener("error", handleError);
+      };
+
+      const handleClose = () => {
+        cleanup();
+        reject(new Error("Live voice connection closed."));
+      };
+
+      const handleError = () => {
+        cleanup();
+        reject(new Error("Could not connect to the live voice service."));
+      };
+
+      socket.addEventListener("close", handleClose, { once: true });
+      socket.addEventListener("error", handleError, { once: true });
+
+      socket.onmessage = (event) => {
+        handleSocketMessage(event);
+
+        if (typeof event.data !== "string") return;
+
+        try {
+          const message = JSON.parse(event.data) as LiveVoiceEvent;
+
+          if (message.type === "connected") {
+            cleanup();
+            resolve();
+          }
+
+          if (message.type === "error") {
+            cleanup();
+            reject(
+              new Error(
+                message.message || "Live voice connection failed."
+              )
+            );
+          }
+        } catch {
+          // Other messages are handled by handleSocketMessage.
+        }
+      };
+
+      // Preserve the handler reference for clarity.
+      void originalHandler;
+    });
   };
 
-  const startRecording = async () => {
+  const startTalking = async () => {
+    let socket: WebSocket | null = null;
+
     try {
       setError("");
-      setAudioURL(null);
-      setTtsAudioURL(null);
-      setElapsedTime(0);
-
       setTranscript("");
-      setDetectedLanguage("");
       setAiResponse("");
-      setTranscriptionStatus("");
-
+      setElapsedTime(0);
       setWaveform(Array(WAVEFORM_BAR_COUNT).fill(4));
+
+      setIsConnecting(true);
+      intentionalCloseRef.current = false;
 
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Microphone access is not supported.");
       }
 
-      if (typeof MediaRecorder === "undefined") {
-        throw new Error("Audio recording is not supported.");
-      }
-
-      // Find a recording format supported by this browser.
-      const selectedMimeType = SUPPORTED_AUDIO_MIME_TYPES.find(
-        (type) => MediaRecorder.isTypeSupported(type)
-      );
-
-      if (!selectedMimeType) {
+      if (!window.AudioContext || !window.AudioWorkletNode) {
         throw new Error(
-          "No supported audio recording format found."
+          "Your browser does not support live audio streaming."
         );
       }
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
 
       streamRef.current = stream;
 
-      // Explicitly select the supported recording format.
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: selectedMimeType,
-      });
+      const audioContext = new AudioContext();
 
-      mediaRecorderRef.current = mediaRecorder;
-      audioChunksRef.current = [];
+      audioContextRef.current = audioContext;
 
-      const recordingMimeType =
-        mediaRecorder.mimeType || selectedMimeType;
+      await audioContext.resume();
 
-      console.log("Selected recording MIME type:", selectedMimeType);
-      console.log("Actual recording MIME type:", recordingMimeType);
+      await audioContext.audioWorklet.addModule(
+        "/customer-audio-worklet.js"
+      );
 
-      startWaveform(stream);
+      socket = createCustomerLiveVoiceSocket();
+      socket.binaryType = "arraybuffer";
+      socketRef.current = socket;
 
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
+      await waitForConnection(socket);
+
+      if (socket.readyState !== WebSocket.OPEN) {
+        throw new Error("Live voice connection is no longer available.");
+      }
+
+      const microphoneSource =
+        audioContext.createMediaStreamSource(stream);
+
+      microphoneSourceRef.current = microphoneSource;
+
+      const analyser = audioContext.createAnalyser();
+
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.75;
+
+      analyserRef.current = analyser;
+
+      const workletNode = new AudioWorkletNode(
+        audioContext,
+        "customer-pcm16-processor"
+      );
+
+      audioWorkletRef.current = workletNode;
+
+      workletNode.port.onmessage = (event: MessageEvent) => {
+        const message = event.data as {
+          type?: string;
+          buffer?: ArrayBuffer;
+        };
+
+        if (
+          message.type !== "audio" ||
+          !(message.buffer instanceof ArrayBuffer)
+        ) {
+          return;
+        }
+
+        if (socket?.readyState === WebSocket.OPEN) {
+          socket.send(message.buffer);
         }
       };
 
-      mediaRecorder.onerror = (event) => {
-        console.error("MediaRecorder error:", event);
-        setError("An error occurred while recording audio.");
-      };
+      microphoneSource.connect(analyser);
+      microphoneSource.connect(workletNode);
 
-      mediaRecorder.onstop = () => {
-        const durationSeconds =
-          recordingStartTimeRef.current !== null
-            ? Math.floor(
-                (Date.now() - recordingStartTimeRef.current) / 1000
-              )
-            : 0;
+      // The worklet outputs silence to the destination.
+      // This keeps the audio graph active without playing microphone audio.
+      workletNode.connect(audioContext.destination);
 
-        setElapsedTime(durationSeconds);
-
-        // Use the actual recorder MIME type.
-        const audioBlob = new Blob(audioChunksRef.current, {
-          type: recordingMimeType,
-        });
-
-        console.log("Recorded audio MIME type:", audioBlob.type);
-        console.log("Recorded audio size:", audioBlob.size);
-
-        if (audioBlob.size > 0) {
-          const url = URL.createObjectURL(audioBlob);
-          setAudioURL(url);
-
-          void uploadCustomerRecording(audioBlob);
-        } else {
-          setError("No audio data was recorded.");
-        }
-
-        cleanupAudio();
-        recordingStartTimeRef.current = null;
-      };
+      updateWaveform();
 
       recordingStartTimeRef.current = Date.now();
 
-      mediaRecorder.start();
-
+      setIsConnecting(false);
       setIsRecording(true);
 
     } catch (err) {
-      console.error("Recording error:", err);
+      console.error("Could not start live voice:", err);
 
-      cleanupAudio();
+      intentionalCloseRef.current = true;
+
+      if (socket && socket.readyState !== WebSocket.CLOSED) {
+        socket.close();
+      }
+
+      socketRef.current = null;
+
+      await cleanupAudio();
 
       recordingStartTimeRef.current = null;
+
+      setIsConnecting(false);
       setIsRecording(false);
 
       setError(
         err instanceof Error
           ? err.message
-          : "Microphone access denied or unavailable."
+          : "Could not start the live voice session."
       );
     }
   };
 
-  const stopRecording = () => {
-    if (mediaRecorderRef.current?.state === "recording") {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
+  const endConversation = async () => {
+    intentionalCloseRef.current = true;
+
+    if (recordingStartTimeRef.current !== null) {
+      setElapsedTime(
+        Math.floor(
+          (Date.now() - recordingStartTimeRef.current) / 1000
+        )
+      );
     }
+
+    recordingStartTimeRef.current = null;
+
+    const socket = socketRef.current;
+    socketRef.current = null;
+
+    if (socket && socket.readyState !== WebSocket.CLOSED) {
+      socket.close(1000, "Customer ended the conversation.");
+    }
+
+    await cleanupAudio();
+
+    setIsRecording(false);
+    setIsConnecting(false);
   };
 
   useEffect(() => {
+    const socket = socketRef.current;
+
+    if (!socket) return;
+
+    socket.onclose = () => {
+      socketRef.current = null;
+
+      if (intentionalCloseRef.current) return;
+
+      recordingStartTimeRef.current = null;
+
+      setIsRecording(false);
+      setIsConnecting(false);
+      setError("The live voice connection was closed.");
+
+      void cleanupAudio();
+    };
+
     return () => {
-      requestIdRef.current++;
+      intentionalCloseRef.current = true;
 
-      abortControllerRef.current?.abort();
-      abortControllerRef.current = null;
+      const activeSocket = socketRef.current;
+      socketRef.current = null;
 
-      if (mediaRecorderRef.current?.state === "recording") {
-        mediaRecorderRef.current.stop();
+      if (
+        activeSocket &&
+        activeSocket.readyState !== WebSocket.CLOSED
+      ) {
+        activeSocket.close();
       }
 
-      cleanupAudio();
-    };
-  }, []);
+      recordingStartTimeRef.current = null;
 
-  useEffect(() => {
-    return () => {
-      if (audioURL) {
-        URL.revokeObjectURL(audioURL);
-      }
+      void cleanupAudio();
     };
-  }, [audioURL]);
+  }, [isRecording]);
 
   return (
     <section className="voice-workspace">
       <div className="workspace-container">
-
         <div className="workspace-header">
           <span className="workspace-label">
             VOICE WORKSPACE
@@ -385,32 +551,50 @@ function VoiceWorkspace() {
           </h2>
 
           <p>
-            Speak naturally and get an AI-powered voice response.
+            Speak naturally and have a real-time conversation
+            with your AI assistant.
           </p>
         </div>
 
         <div className="recording-card">
-
           <div
             className={`recording-indicator ${
               isRecording ? "active" : ""
             }`}
           >
-            <span></span>
+            <span />
 
-            {isRecording
-              ? "Recording in progress"
-              : "Ready to record"}
+            {isConnecting
+              ? "Connecting to AI..."
+              : isRecording
+                ? "Live conversation"
+                : "Ready to talk"}
           </div>
 
-          <div className="microphone-icon">
-            🎙️
+          <div className="microphone-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              width="38"
+              height="38"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="9" y="2" width="6" height="13" rx="3" />
+              <path d="M5 10v2a7 7 0 0 0 14 0v-2" />
+              <path d="M12 19v3" />
+              <path d="M8 22h8" />
+            </svg>
           </div>
 
           <h3>
-            {isRecording
-              ? "Listening to your voice..."
-              : "Start your recording"}
+            {isConnecting
+              ? "Connecting..."
+              : isRecording
+                ? "I'm listening..."
+                : "Start a conversation"}
           </h3>
 
           <p>
@@ -419,122 +603,52 @@ function VoiceWorkspace() {
               : "Click below and allow microphone access to begin."}
           </p>
 
-          {isRecording && (
-            <div className="recording-timer">
-              {formatTime(elapsedTime)}
-            </div>
-          )}
-
-          <div
-            className={`recording-waveform ${
-              isRecording ? "active" : ""
-            }`}
-            aria-label="Microphone audio waveform"
-          >
-            {waveform.map((height, index) => (
-              <span
-                key={index}
-                style={{ height: `${height}px` }}
-              />
-            ))}
-          </div>
-
           <div className="recording-actions">
-
             {!isRecording ? (
               <button
                 className="record-button"
-                onClick={startRecording}
-                disabled={isUploading}
+                onClick={startTalking}
+                disabled={isConnecting}
                 type="button"
               >
                 <span className="record-dot"></span>
-
-                {isUploading
-                  ? "Processing Voice..."
-                  : "Start Recording"}
+                Start Recording
               </button>
             ) : (
               <button
                 className="stop-button"
-                onClick={stopRecording}
+                onClick={endConversation}
                 type="button"
               >
-                Stop Recording
-              </button>
-            )}
-
-            {isUploading && (
-              <button
-                className="cancel-button"
-                onClick={cancelProcessing}
-                type="button"
-              >
-                Cancel Processing
+                End Conversation
               </button>
             )}
 
           </div>
 
           {error && (
-            <p className="recording-error">
+            <p className="recording-error" role="alert">
               {error}
             </p>
           )}
 
-          {audioURL && (
-            <div className="audio-preview">
-              <h4>Recording Preview</h4>
-              <audio controls src={audioURL}></audio>
-            </div>
-          )}
-
-          {isUploading && (
+          {isConnecting && (
             <p className="transcription-status">
-              Processing audio, generating AI response and speech...
+              Establishing live connection...
             </p>
           )}
 
-          {transcriptionStatus === "success" && (
-            <>
-              <div className="transcript-result">
-                <h4>Transcript</h4>
-
-                <p>
-                  {transcript || "No speech was detected."}
-                </p>
-
-                {detectedLanguage && (
-                  <p>
-                    Language: {detectedLanguage}
-                  </p>
-                )}
-              </div>
-
-              {aiResponse && (
-                <div className="transcript-result">
-                  <h4>AI Response</h4>
-                  <p>{aiResponse}</p>
-                </div>
-              )}
-
-              {ttsAudioURL && (
-                <div className="audio-preview">
-                  <h4>AI Voice Response</h4>
-                  <audio
-                    controls
-                    autoPlay
-                    src={ttsAudioURL}
-                  />
-                </div>
-              )}
-            </>
+          {isRecording && (
+            <p className="transcription-status">
+              Live audio connection is active.
+            </p>
           )}
 
-          {transcriptionStatus === "failed" && (
-            <p className="recording-error">
-              Voice processing failed. Please try again.
-            </p>
+          {transcript && (
+            <div className="transcript-result">
+              <h4>You said</h4>
+              <p>{transcript}</p>
+            </div>
           )}
 
         </div>
