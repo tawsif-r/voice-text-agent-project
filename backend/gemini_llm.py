@@ -55,8 +55,8 @@ def generate_response(
             event="llm_success",
             request_id=request_id,
             model=MODEL,
-            prompt=prompt,
-            response=answer,
+            # prompt=prompt,
+            # response=answer,
             processing_time_seconds=processing_time
         )
 

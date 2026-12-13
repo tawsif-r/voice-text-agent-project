@@ -50,8 +50,8 @@ def detect_language(text: str) -> str:
 
 def transcribe_audio(
     audio_path: str,
-    language: str = None,
-    request_id: str = None
+    language: str = None, # type: ignore
+    request_id: str = None # type: ignore
 ) -> dict:
     """
     Transcribe audio using Gemini and return transcript and language.

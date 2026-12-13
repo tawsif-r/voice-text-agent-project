@@ -22,7 +22,7 @@ _log_lock = Lock()
 logger = logging.getLogger(__name__)
 
 
-def write_log(event: str, request_id: str = None, **details):
+def write_log(event: str, request_id: str = None, **details): # type: ignore
     """
     Write application events to a date-wise JSONL log file.
     """
@@ -54,7 +54,7 @@ def write_log(event: str, request_id: str = None, **details):
 def log_exception(
     event: str,
     error: Exception,
-    request_id: str = None,
+    request_id: str = None, # type: ignore
     **details
 ):
     """
