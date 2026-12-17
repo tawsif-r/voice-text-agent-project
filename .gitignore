@@ -5,3 +5,4 @@ test_gemini_stt.py
 __pycache__/
 *.py[cod]
 logs/
+RAG/
