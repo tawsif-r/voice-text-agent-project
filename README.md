@@ -1,93 +1,146 @@
-# speech_to_text
+# VoiceNest (`speech_to_text`)
 
+VoiceNest is a voice AI system combining a FastAPI backend (`backend/`), a React + TypeScript + Vite customer frontend (`customer-frontend/`), a SIP + RTP voice bridge (`backend/sip_runner.py`, `backend/sip_live_bridge.py`), and integration with a separate Retrieval-Augmented Generation (RAG) FastAPI service (`RAG/`).
 
+> **Note:** Legacy documentation files (`docs/architecture.md`, `docs/api.md`, `docs/setup_guide.md`, `docs/app_logger.md`, `docs/next-step-voice-app.md`) are preserved untouched. Refer to the **Documentation Index** below for verified current documentation.
 
-## Getting started
+---
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## 1. Verified Capabilities
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- **Batch Speech-to-Text (`POST /transcribe`):** `IMPLEMENTED` (`CODE READ`) — FastAPI endpoint in `backend/stt_service.py` using `backend/transcribe.py` (Gemini STT).
+- **SIP Registration & Incoming Calls:** `IMPLEMENTED` (`CODE READ`, `LIVE VERIFIED` 2026-12-15) — `backend/sip_runner.py` registers extension `100` with MiniSIPServer and bridges RTP audio to Gemini Live.
+- **SIP AI-Initiated English Greeting, Interruption & Two-Way Conversation:** `IMPLEMENTED` (`CODE READ`, `TESTS PASSED` 2026-12-15, `LIVE VERIFIED` 2026-12-15).
+- **SIP + RAG Knowledge Retrieval (`search_company_knowledge`):** `IMPLEMENTED` (`CODE READ`, `TESTS PASSED` mocked 2026-12-15; live end-to-end SIP+RAG call `NOT LIVE VERIFIED`).
+- **SIP AI Farewell & Auto `BYE` Hangup (`end_call`):** `IMPLEMENTED` (`CODE READ`, `TESTS PASSED` mocked 2026-12-15; live end-to-end hangup `NOT LIVE VERIFIED`).
+- **Browser Live Voice (`/customer/live`) & Customer Batch Voice (`/customer/voice`):** `PARTIAL` (`CODE READ`) — UI (`customer-frontend/`) and backend router (`backend/customer_live_voice.py`) exist, but `customer_live_voice_router` and `POST /customer/voice` are not currently mounted in `backend/stt_service.py` (reason `UNKNOWN`).
+- **Standalone RAG Service (`RAG/`):** `IMPLEMENTED` (`CODE READ`, `TESTS PASSED` 49 passed 2026-12-15, `LIVE VERIFIED` `/api/health` and `/api/retrieve` 2026-12-15).
 
-## Add your files
+---
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 2. Technology Stack
 
+- **Backend:** Python `3.14.4`, FastAPI, Uvicorn, `google-genai==3.6.1`, `faster-whisper==1.2.1`, `av<17`, `python-dotenv==1.2.4`, `audioop-lts`, `requests` (transitive in `.venv`).
+- **Frontend (`customer-frontend/`):** React `^19.3.1`, TypeScript `^7.0.2`, Vite `^8.3.6`, Axios `^1.21.1` (Node `v22.22.1`, npm `9.2.0`).
+- **SIP / RTP:** Custom UDP SIP UA + G.711 PCMU/PCMA RTP session (`backend/sip_agent/`), MiniSIPServer PBX.
+- **RAG (`RAG/`):** Separate FastAPI + ChromaDB + SQLite service (`RAG/backend/rag/`), Gemini embeddings (`gemini-embedding-2`).
+
+---
+
+## 3. High-Level Architecture
+
+VoiceNest separates three workflows:
+1. **Browser Voice (`customer-frontend/` → `backend/stt_service.py`):** Batch STT (`POST /transcribe`) and WebSocket live voice (`WS /customer/live`, currently unmounted in `stt_service.py`).
+2. **SIP Voice (`MiniSIPServer` ↔ `backend/sip_runner.py` ↔ `backend/sip_live_bridge.py` ↔ `Gemini Live`):** 8 kHz G.711 RTP resampled to 16 kHz / 24 kHz PCM16.
+3. **RAG Retrieval (`backend/rag_client.py` → `http://127.0.0.1:8000/api/retrieve`):** Independent FastAPI service queried by `SipLiveBridge` via Gemini Live function calling.
+
+See [docs/current-architecture.md](docs/current-architecture.md) for diagrams and component details.
+
+---
+
+## 4. Repository Structure
+
+```text
+speech_to_text/
+├── backend/
+│   ├── stt_service.py               # FastAPI app (POST /transcribe)
+│   ├── customer_live_voice.py       # WebSocket /customer/live router (unmounted in stt_service.py)
+│   ├── customer_faster_whisper.py   # Faster-Whisper STT helper
+│   ├── customer_gemini_transcribe.py# Gemini audio transcription helper
+│   ├── customer_recordings.py       # Recording history router (commented out in stt_service.py)
+│   ├── customer_tts.py              # Gemini TTS helper
+│   ├── gemini_llm.py / llm.py       # Gemini / Hugging Face LLM helpers
+│   ├── transcribe.py                # Core Gemini STT helper
+│   ├── app_logger.py                # JSONL logger (backend/logs/YYYY-MM-DD.jsonl)
+│   ├── rag_client.py                # Async HTTP client for RAG API
+│   ├── sip_runner.py                # SIP runner entrypoint (python -m backend.sip_runner)
+│   ├── sip_live_bridge.py           # SIP RTP <-> Gemini Live + RAG + hangup bridge
+│   ├── sip_agent/                   # SIP UA, RTP session, G.711 audio utils
+│   └── requirements.txt             # Backend Python dependencies
+├── customer-frontend/               # Active React + TypeScript + Vite UI
+├── frontend/                        # Legacy UI stub (no package.json)
+├── docs/                            # Project documentation
+├── samples/                         # Sample WAV audio files
+├── PLAN.md                          # RAG integration roadmap
+└── RAG/                             # Separate Git repo (standalone RAG FastAPI service)
 ```
-cd existing_repo
-git remote add origin http://119.148.19.197/meghla-zaman/speech_to_text.git
-git branch -M main
-git push -uf origin main
-```
 
-## Integrate with your tools
+---
 
-* [Set up project integrations](http://119.148.19.197/meghla-zaman/speech_to_text/-/settings/integrations)
+## 5. Setup & Environment Configuration
 
-## Collaborate with your team
+1. **Backend virtual environment (`speech_to_text/.venv`):**
+   - `FROM CONFIG` — `python3 -m venv .venv && .venv/bin/pip install -r backend/requirements.txt` (also ensure `requests` is installed if using `rag_client.py`).
+2. **Frontend dependencies (`customer-frontend/`):**
+   - `FROM CONFIG` — `npm --prefix customer-frontend install`
+3. **RAG virtual environment (`RAG/.venv`):**
+   - `FROM CONFIG` — `cd RAG && python3 -m venv .venv && .venv/bin/pip install -e 'backend[dev]'`
+4. **Environment variables:** Create `.env` in `speech_to_text/` and `RAG/` (see [docs/development.md](docs/development.md) for the full variable list and placeholders; never commit `.env`).
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+---
 
-## Test and Deploy
+## 6. Quick Start — Server Startup & Testing
 
-Use the built-in continuous integration in GitLab.
+> **Port Note:** Both `RAG` (`python -m rag`) and VoiceNest's `backend.stt_service` default to port **`8000`**. Do not run both on port `8000` at the same time.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+### A. SIP + RAG Voice Call Flow (3 simultaneous components)
+1. **MiniSIPServer** *(external PBX, `192.168.3.210:5060`)* — Start MiniSIPServer first.
+2. **RAG API Server** *(Terminal 1, `127.0.0.1:8000`)* — `RUN`:
+   ```bash
+   cd "/home/meghla-zaman/Documents/AI PROJECT/speech_to_text/RAG" && .venv/bin/python -m rag
+   ```
+   Verify: `curl http://127.0.0.1:8000/api/health` → `{"status":"ok","boxes":1}`.
+3. **VoiceNest SIP Runner** *(Terminal 2, UDP `5070`)* — `RUN`:
+   ```bash
+   cd "/home/meghla-zaman/Documents/AI PROJECT/speech_to_text" && .venv/bin/python -m backend.sip_runner
+   ```
+   Expected log: `SIP Registered as sip:100@192.168.3.210`. Call extension `100` to test. Stop safely with `Ctrl+C`.
 
-***
+### B. Main Backend + Customer Frontend (Browser Flow)
+1. **Main VoiceNest Backend** *(Terminal 1, `127.0.0.1:8000` — stop RAG first if using port `8000`)* — `FROM CONFIG`:
+   ```bash
+   cd "/home/meghla-zaman/Documents/AI PROJECT/speech_to_text" && .venv/bin/uvicorn backend.stt_service:app --reload
+   ```
+2. **Customer Frontend** *(Terminal 2, `http://localhost:5173`)* — `FROM CONFIG`:
+   ```bash
+   cd "/home/meghla-zaman/Documents/AI PROJECT/speech_to_text/customer-frontend" && npm run dev
+   ```
+   *(Note: `/customer/live` and `/customer/voice` are currently unmounted in `backend/stt_service.py`; only `POST /transcribe` is active.)*
 
-# Editing this README
+### C. Tests
+- **RAG Backend Suite** — `RUN`: `cd RAG && .venv/bin/pytest backend` (`49 passed, 2 deselected`).
+- **Frontend Lint / Build** — `FROM CONFIG`: `npm --prefix customer-frontend run lint` / `npm --prefix customer-frontend run build`.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+---
 
-## Suggestions for a good README
+## 7. Known Limitations
+- Browser Live Voice (`WS /customer/live`) and `POST /customer/voice` are not mounted in `backend/stt_service.py`.
+- `sip_live_bridge.py` currently logs spoken input/output transcriptions to `backend/logs/YYYY-MM-DD.jsonl`.
+- Live end-to-end SIP+RAG retrieval and SIP auto-hangup have unit tests only (`NOT LIVE VERIFIED`).
+- Multi-company DID routing and IVR/DTMF are `NOT IMPLEMENTED` (PoC uses fixed `RAG_COMPANY_ID`).
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+---
 
-## Name
-Choose a self-explaining name for your project.
+## 8. Documentation Index
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+### Current Documentation
+| Document | Contents |
+|---|---|
+| [docs/status.md](docs/status.md) | Implementation status matrix, evidence, limitations, and roadmap |
+| [docs/current-architecture.md](docs/current-architecture.md) | System architecture, component layout, and Mermaid diagrams |
+| [docs/audio-pipeline.md](docs/audio-pipeline.md) | Browser AudioWorklet, SIP/RTP resampling, barge-in, lifecycle |
+| [docs/current-api.md](docs/current-api.md) | Verified REST, WebSocket, binary audio, and RAG API contracts |
+| [docs/integrations.md](docs/integrations.md) | Gemini Live, MiniSIPServer/SIP, RTP, and RAG integration details |
+| [docs/frontend.md](docs/frontend.md) | `customer-frontend/` structure, flows, and CSS conventions |
+| [docs/development.md](docs/development.md) | Full Server Startup Guide, env vars, dependencies, and testing |
+| [docs/operations.md](docs/operations.md) | Logging, security, privacy, and troubleshooting |
+| [docs/app_logger.md](docs/app_logger.md) | JSONL operational logger design (`backend/app_logger.py`) |
+| [docs/customer-frontend/css-styling-guide.md](docs/customer-frontend/css-styling-guide.md) | Global CSS design system, theme variables, and typography |
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+### Project Plans & Component READMEs
+- [PLAN.md](PLAN.md) — 8-phase VoiceNest + RAG integration roadmap
+- [customer-frontend/README.md](customer-frontend/README.md) — Vite + React frontend template README
+- [RAG/README.md](RAG/README.md) — Separate RAG repository setup and usage guide
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+### Legacy Reference Docs (Preserved Untouched)
+- [docs/architecture.md](docs/architecture.md), [docs/api.md](docs/api.md), [docs/setup_guide.md](docs/setup_guide.md), [docs/next-step-voice-app.md](docs/next-step-voice-app.md)

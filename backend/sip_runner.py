@@ -26,7 +26,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 load_dotenv(PROJECT_ROOT / ".env")
 
-from backend.sip_live_bridge import SipLiveBridge  # noqa: E402
+from backend.rag_client import RagClient
+from backend.sip_live_bridge import DEFAULT_RAG_COMPANY_ID, SipLiveBridge  # noqa: E402
 from sip_agent.sip_client import ActiveCall, SIPClient  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,11 @@ logger = logging.getLogger(__name__)
 def _env_int(name: str, default: int) -> int:
     raw = os.getenv(name)
     return int(raw) if raw and raw.strip() else default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    return float(raw) if raw and raw.strip() else default
 
 
 class VoiceNestSIPApp:
@@ -58,6 +64,15 @@ class VoiceNestSIPApp:
         )
         self.sip.on_call_started = self._on_call_started
         self.sip.on_call_ended = self._on_call_ended
+        self.company_name = os.getenv("VOICENEST_COMPANY_NAME", "VoiceNest").strip() or "VoiceNest"
+        self.company_id = (
+            os.getenv("RAG_COMPANY_ID", DEFAULT_RAG_COMPANY_ID).strip()
+            or DEFAULT_RAG_COMPANY_ID
+        )
+        self.rag_client = RagClient(
+            base_url=os.getenv("RAG_BASE_URL", "http://127.0.0.1:8000"),
+            timeout_seconds=_env_float("RAG_TIMEOUT_SECONDS", 3.0),
+        )
         self._bridges: dict[str, SipLiveBridge] = {}
         self._stop_event = asyncio.Event()
 
@@ -82,6 +97,7 @@ class VoiceNestSIPApp:
     async def shutdown(self) -> None:
         for call_id in list(self._bridges.keys()):
             await self._cleanup_bridge(call_id)
+        self.rag_client.close()
         await self.sip.stop()
 
     async def _on_call_started(self, call: ActiveCall) -> None:
@@ -89,6 +105,10 @@ class VoiceNestSIPApp:
             call_id=call.call_id,
             caller_uri=call.caller_uri,
             rtp_session=call.rtp_session,
+            company_name=self.company_name,
+            rag_client=self.rag_client,
+            company_id=self.company_id,
+            on_hangup=self._on_bridge_hangup,
         )
         self._bridges[call.call_id] = bridge
         try:
@@ -96,6 +116,10 @@ class VoiceNestSIPApp:
         except Exception as exc:
             logger.error("Failed to start SipLiveBridge for call %s: %s", call.call_id, exc)
             await self.sip.hangup(call.call_id, reason="AI initialization error")
+
+    async def _on_bridge_hangup(self, call_id: str) -> None:
+        await self.sip.hangup(call_id, reason="AI farewell completed")
+        await self._cleanup_bridge(call_id)
 
     async def _on_call_ended(self, call_id: str, _reason: str) -> None:
         await self._cleanup_bridge(call_id)
