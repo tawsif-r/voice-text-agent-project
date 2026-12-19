@@ -26,6 +26,13 @@ if str(BACKEND_DIR) not in sys.path:
 
 load_dotenv(PROJECT_ROOT / ".env")
 
+from backend.orchestration import (
+    ActionRegistry,
+    ContextManager,
+    InputGateway,
+    IntentResolver,
+    PolicyEngine,
+)
 from backend.rag_client import RagClient
 from backend.sip_live_bridge import DEFAULT_RAG_COMPANY_ID, SipLiveBridge  # noqa: E402
 from sip_agent.sip_client import ActiveCall, SIPClient  # noqa: E402
@@ -73,6 +80,19 @@ class VoiceNestSIPApp:
             base_url=os.getenv("RAG_BASE_URL", "http://127.0.0.1:8000"),
             timeout_seconds=_env_float("RAG_TIMEOUT_SECONDS", 3.0),
         )
+        self.human_agent_ext = os.getenv("SIP_HUMAN_AGENT_EXT", "").strip()
+        self.input_gateway = InputGateway()
+        self.context_manager = ContextManager()
+        self.policy_engine = PolicyEngine()
+        self.intent_resolver = IntentResolver(self.context_manager)
+        self.action_registry = ActionRegistry(
+            self.context_manager,
+            self.policy_engine,
+            rag_client=self.rag_client,
+            rag_company_id=self.company_id,
+            human_agent_ext=self.human_agent_ext,
+            on_transfer=self._transfer_call,
+        )
         self._bridges: dict[str, SipLiveBridge] = {}
         self._stop_event = asyncio.Event()
 
@@ -109,6 +129,12 @@ class VoiceNestSIPApp:
             rag_client=self.rag_client,
             company_id=self.company_id,
             on_hangup=self._on_bridge_hangup,
+            orchestrator=(
+                self.input_gateway,
+                self.context_manager,
+                self.intent_resolver,
+                self.action_registry,
+            ),
         )
         self._bridges[call.call_id] = bridge
         try:
@@ -116,6 +142,13 @@ class VoiceNestSIPApp:
         except Exception as exc:
             logger.error("Failed to start SipLiveBridge for call %s: %s", call.call_id, exc)
             await self.sip.hangup(call.call_id, reason="AI initialization error")
+
+    async def _transfer_call(self, call_id: str, target_ext: str) -> bool:
+        """Execute SIP REFER transfer and coordinate bridge/hangup state."""
+        ok = await self.sip.transfer_with_result(call_id, target_ext)
+        if ok:
+            await self._cleanup_bridge(call_id)
+        return ok
 
     async def _on_bridge_hangup(self, call_id: str) -> None:
         await self.sip.hangup(call_id, reason="AI farewell completed")
