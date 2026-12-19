@@ -80,7 +80,10 @@ class RTPSession:
 
         # Outbound queue holds 160-byte frames in the negotiated codec (PCMU or PCMA)
         self._outbound_frames: deque[bytes] = deque()
+        self._outbound_remainder: bytes = b""
         self._last_dtmf_ts: int | None = None
+        self._last_rx_seq: int | None = None
+        self._rx_lost_packets = 0
         self._rx_packets = 0
         self._tx_packets = 0
 
@@ -148,17 +151,29 @@ class RTPSession:
             self._transport.close()
             self._transport = None
         self._outbound_frames.clear()
+        self._outbound_remainder = b""
         logger.info(
-            "RTP session stopped (port %d | rx=%d pkts, tx=%d pkts)",
+            "RTP session stopped (port %d | rx=%d pkts, lost=%d pkts, tx=%d pkts)",
             self.local_port,
             self._rx_packets,
+            self._rx_lost_packets,
             self._tx_packets,
         )
+
+    def stats(self) -> dict[str, int]:
+        """Return lightweight RTP packet and queue counters."""
+        return {
+            "rx_packets": self._rx_packets,
+            "rx_lost_packets": self._rx_lost_packets,
+            "tx_packets": self._tx_packets,
+            "queued_frames": len(self._outbound_frames),
+        }
 
     def clear_outbound(self) -> int:
         """Immediately flush queued outbound audio (for barge-in). Returns dropped frames."""
         dropped = len(self._outbound_frames)
         self._outbound_frames.clear()
+        self._outbound_remainder = b""
         return dropped
 
     def enqueue_ulaw(self, ulaw_bytes: bytes) -> None:
@@ -183,12 +198,22 @@ class RTPSession:
         self._enqueue_codec_bytes(data)
 
     def _enqueue_codec_bytes(self, data: bytes) -> None:
-        for i in range(0, len(data), SAMPLES_PER_FRAME):
-            chunk = data[i : i + SAMPLES_PER_FRAME]
-            if len(chunk) < SAMPLES_PER_FRAME:
-                pad_byte = b"\xff" if self.payload_type == RTP_PT_PCMU else b"\xd5"
-                chunk = chunk + pad_byte * (SAMPLES_PER_FRAME - len(chunk))
-            self._outbound_frames.append(chunk)
+        buf = self._outbound_remainder + data
+        full_len = (len(buf) // SAMPLES_PER_FRAME) * SAMPLES_PER_FRAME
+        for i in range(0, full_len, SAMPLES_PER_FRAME):
+            self._outbound_frames.append(buf[i : i + SAMPLES_PER_FRAME])
+        self._outbound_remainder = buf[full_len:]
+
+    def flush_outbound(self) -> None:
+        """Pad and enqueue any trailing sub-frame bytes at the end of a response turn."""
+        if not self._outbound_remainder:
+            return
+        pad_byte = b"\xff" if self.payload_type == RTP_PT_PCMU else b"\xd5"
+        padded = self._outbound_remainder + pad_byte * (
+            SAMPLES_PER_FRAME - len(self._outbound_remainder)
+        )
+        self._outbound_remainder = b""
+        self._outbound_frames.append(padded)
 
     def _build_rtp_packet(self, payload: bytes, marker: bool = False) -> bytes:
         b0 = 0x80  # V=2, P=0, X=0, CC=0
@@ -253,7 +278,7 @@ class RTPSession:
         if addr[0] == self.remote_host and addr[1] != self.remote_port:
             self.remote_port = addr[1]
 
-        b0, b1, _seq, ts, _ssrc = struct.unpack("!BBHII", data[:12])
+        b0, b1, seq, ts, _ssrc = struct.unpack("!BBHII", data[:12])
         version = (b0 >> 6) & 0x03
         if version != 2:
             return
@@ -301,6 +326,11 @@ class RTPSession:
         else:
             return
 
+        if self._last_rx_seq is not None:
+            delta = (seq - self._last_rx_seq) & 0xFFFF
+            if 1 < delta < 1000:
+                self._rx_lost_packets += delta - 1
+        self._last_rx_seq = seq
         self._rx_packets += 1
         if self._rx_packets == 1:
             logger.info(

@@ -340,6 +340,7 @@ class SIPClient:
 
         self._used_rtp_ports: set[int] = set()
         self._calls: dict[str, ActiveCall] = {}
+        self._transfer_futures: dict[str, asyncio.Future[bool]] = {}
 
         # Lifecycle callbacks
         self.on_call_started: Callable[[ActiveCall], Awaitable[None]] | None = None
@@ -547,6 +548,15 @@ class SIPClient:
                 self._send_register(auth_header_name=hdr_name, auth_header_val=auth_val)
             elif code >= 400:
                 logger.error("SIP REGISTER failed: %s", msg.start_line)
+        elif method == "REFER":
+            call_id = msg.header("call-id") or ""
+            fut = self._transfer_futures.get(call_id)
+            if fut is not None and not fut.done():
+                if 200 <= code < 300:
+                    fut.set_result(True)
+                elif code >= 400:
+                    logger.warning("SIP REFER rejected for call %s: %s", call_id, msg.start_line)
+                    fut.set_result(False)
 
     def _send_simple_response(
         self,
@@ -764,6 +774,24 @@ class SIPClient:
         call.cseq_out += 1
         self._send_raw("\r\n".join(lines), call.remote_addr)
         logger.info("Sent REFER for call %s -> %s", call_id, refer_to)
+
+    async def transfer_with_result(
+        self, call_id: str, target_extension: str, timeout_seconds: float = 5.0
+    ) -> bool:
+        """Send SIP REFER and await 202/200 acceptance or 4xx/timeout failure."""
+        if call_id not in self._calls:
+            return False
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+        self._transfer_futures[call_id] = fut
+        try:
+            await self.transfer(call_id, target_extension)
+            return await asyncio.wait_for(fut, timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            logger.warning("SIP REFER timeout for call %s -> %s", call_id, target_extension)
+            return False
+        finally:
+            self._transfer_futures.pop(call_id, None)
 
     async def _teardown_call(self, call_id: str, reason: str) -> None:
         call = self._calls.pop(call_id, None)
